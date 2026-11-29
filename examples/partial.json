@@ -1,0 +1,10 @@
+{
+  "start_utc": "2026-03-01T00:00:00Z",
+  "hours": 6,
+  "limit_mm": 400,
+  "reference_gauge": "G1",
+  "gauges": {
+    "G1": [1000, 1001, 1002, 1003, null, null],
+    "G2": [null, null, 502, 503, 504, 505]
+  }
+}
