@@ -3,6 +3,11 @@ services:
     build: .
     image: water-level-join:latest
     container_name: water-level-join-api
+    environment:
+      # 日均联编版本库落盘位置（命名卷持久化，重启/重建容器后仍可查）
+      DAILY_STORE_PATH: /srv/data/daily_archives.json
+    volumes:
+      - daily-data:/srv/data
     ports:
       - "8000:8000"
     restart: unless-stopped
@@ -12,3 +17,6 @@ services:
       timeout: 5s
       retries: 3
       start_period: 5s
+
+volumes:
+  daily-data:

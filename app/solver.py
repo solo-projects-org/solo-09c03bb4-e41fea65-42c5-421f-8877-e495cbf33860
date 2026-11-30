@@ -43,6 +43,11 @@ __all__ = [
     "join_series",
     "build_response",
     "handle",
+    "validate_window",
+    "validate_common_fields",
+    "parse_start_utc",
+    "format_utc_day",
+    "is_int",
 ]
 
 
@@ -50,7 +55,7 @@ class ValidationError(ValueError):
     """请求数据不合法（API 层转为 HTTP 422）。"""
 
 
-def _is_int(value) -> bool:
+def is_int(value) -> bool:
     """严格整数（JSON 的 true/false 不算）。"""
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -75,32 +80,20 @@ def _format_utc(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def validate_payload(payload) -> dict:
-    """校验请求体，返回规范化后的配置字典。不合法时抛 ValidationError。"""
-    if not isinstance(payload, dict):
-        raise ValidationError("请求体必须是 JSON 对象")
+def parse_start_utc(text) -> datetime:
+    """公开的整点 UTC 时间解析（供日均联编等模块复用）。"""
+    if not isinstance(text, str):
+        raise ValidationError("时间必须是 ISO8601 字符串，例如 2026-01-01T00:00:00Z")
+    return _parse_start_utc(text)
 
-    start_raw = payload.get("start_utc")
-    if not isinstance(start_raw, str):
-        raise ValidationError("start_utc 必须是 ISO8601 字符串，例如 2026-01-01T00:00:00Z")
-    start_dt = _parse_start_utc(start_raw)
 
-    hours = payload.get("hours")
-    if not _is_int(hours) or not 1 <= hours <= MAX_HOURS:
-        raise ValidationError(
-            f"hours 必须是 1~{MAX_HOURS} 的整数（最多 {MAX_HOURS} 个连续 UTC 整点）"
-        )
+def format_utc_day(dt: datetime) -> str:
+    """格式化为 UTC 日期 YYYY-MM-DD。"""
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%d")
 
-    limit_mm = payload.get("limit_mm")
-    if not _is_int(limit_mm) or not MIN_LIMIT_MM <= limit_mm <= MAX_LIMIT_MM:
-        raise ValidationError(
-            f"limit_mm 必须是 {MIN_LIMIT_MM}~{MAX_LIMIT_MM} 的整数（修正上限，毫米）"
-        )
 
-    gauges = payload.get("gauges")
-    if not isinstance(gauges, dict) or not 1 <= len(gauges) <= MAX_GAUGES:
-        raise ValidationError(f"gauges 必须包含 1~{MAX_GAUGES} 台仪器的读数数组")
-
+def _validate_gauge_matrix(gauges, hours: int) -> dict:
+    """校验 gauges（表名 -> 长度等于 hours 的整数/null 数组），返回规范化读数。"""
     readings = {}
     for name, arr in gauges.items():
         if not isinstance(name, str) or not name.strip():
@@ -113,20 +106,55 @@ def validate_payload(payload) -> dict:
         for idx, v in enumerate(arr):
             if v is None:
                 vals.append(None)
-            elif _is_int(v):
+            elif is_int(v):
                 vals.append(v)
             else:
                 raise ValidationError(
                     f"仪器 {name!r} 第 {idx} 个整点的读数必须是整数毫米或 null"
                 )
         readings[name] = vals
+    return readings
 
+
+def validate_common_fields(payload: dict) -> tuple[datetime, int, int, dict]:
+    """校验 start_utc / hours / limit_mm / gauges 四个公共字段。"""
+    start_raw = payload.get("start_utc")
+    if not isinstance(start_raw, str):
+        raise ValidationError("start_utc 必须是 ISO8601 字符串，例如 2026-01-01T00:00:00Z")
+    start_dt = _parse_start_utc(start_raw)
+
+    hours = payload.get("hours")
+    if not is_int(hours) or not 1 <= hours <= MAX_HOURS:
+        raise ValidationError(
+            f"hours 必须是 1~{MAX_HOURS} 的整数（最多 {MAX_HOURS} 个连续 UTC 整点）"
+        )
+
+    limit_mm = payload.get("limit_mm")
+    if not is_int(limit_mm) or not MIN_LIMIT_MM <= limit_mm <= MAX_LIMIT_MM:
+        raise ValidationError(
+            f"limit_mm 必须是 {MIN_LIMIT_MM}~{MAX_LIMIT_MM} 的整数（修正上限，毫米）"
+        )
+
+    gauges = payload.get("gauges")
+    if not isinstance(gauges, dict) or not 1 <= len(gauges) <= MAX_GAUGES:
+        raise ValidationError(f"gauges 必须包含 1~{MAX_GAUGES} 台仪器的读数数组")
+
+    return start_dt, hours, limit_mm, _validate_gauge_matrix(gauges, hours)
+
+
+def validate_window(payload) -> dict:
+    """校验一个单日/单窗口（与 /join 同格式），供日均联编逐份复用。
+
+    返回 {"start_dt", "hours", "limit_mm", "reference", "readings"}。
+    """
+    if not isinstance(payload, dict):
+        raise ValidationError("请求体必须是 JSON 对象")
+    start_dt, hours, limit_mm, readings = validate_common_fields(payload)
     reference = payload.get("reference_gauge")
     if not isinstance(reference, str) or reference not in readings:
         raise ValidationError("reference_gauge 必须是 gauges 中的一台仪器（基准表）")
     if readings[reference][0] is None:
         raise ValidationError(f"基准表 {reference!r} 在首个整点必须有读数")
-
     return {
         "start_dt": start_dt,
         "hours": hours,
@@ -134,6 +162,13 @@ def validate_payload(payload) -> dict:
         "reference": reference,
         "readings": readings,
     }
+
+
+def validate_payload(payload) -> dict:
+    """校验 /join 请求体，返回规范化后的配置字典。不合法时抛 ValidationError。"""
+    if not isinstance(payload, dict):
+        raise ValidationError("请求体必须是 JSON 对象")
+    return validate_window(payload)
 
 
 def join_series(readings: dict, reference: str, hours: int, limit_mm: int) -> dict:
